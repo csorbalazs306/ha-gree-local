@@ -312,11 +312,7 @@ class GreeLocalServer:
             }
             mode = self._cfg.get(CONF_MQTT_MODE)
             if req.get("needMqtt") and mode in (MQTT_MODE_LOCAL, MQTT_MODE_UNRESOLVABLE):
-                try:
-                    mqtt_port = int(self._cfg.get(CONF_MQTT_PORT, DEFAULT_MQTT_PORT))
-                except (TypeError, ValueError, OverflowError):
-                    mqtt_port = DEFAULT_MQTT_PORT
-                mqtt_port = _valid_port(mqtt_port, DEFAULT_MQTT_PORT)
+                mqtt_port = _valid_port(self._cfg.get(CONF_MQTT_PORT), DEFAULT_MQTT_PORT)
                 reply["mqttInfo"] = {
                     "host": ip if mode == MQTT_MODE_LOCAL else UNRESOLVABLE_MQTT_HOST,
                     "port": mqtt_port,

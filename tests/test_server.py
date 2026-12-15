@@ -323,11 +323,12 @@ def test_port_sanitization(value, expected):
     assert server._valid_port(value, 5000) == expected
 
 
-def test_survives_corrupt_mqtt_port(ssl_context):
+@pytest.mark.parametrize("mqtt_port", [float("inf"), True, 5000.9, "5000", None, 0, 65536])
+def test_survives_corrupt_mqtt_port(ssl_context, mqtt_port):
     srv = server.GreeLocalServer(
         {
             const.CONF_MQTT_MODE: const.MQTT_MODE_UNRESOLVABLE,
-            const.CONF_MQTT_PORT: float("inf"),
+            const.CONF_MQTT_PORT: mqtt_port,
         },
         ssl_context,
     )
