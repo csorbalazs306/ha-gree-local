@@ -221,6 +221,7 @@ def test_malformed_messages_do_not_crash_server(ssl_context):
         try:
             malformed = [
                 "[]",
+                "[" * 5000 + "0" + "]" * 5000,
                 json.dumps({"t": "pack", "i": 1, "pack": 123}),
                 json.dumps({"t": "devLogin", "mac": None}),
                 json.dumps({"t": "devLogin", "mac": 5}),
@@ -247,7 +248,7 @@ def test_malformed_messages_do_not_crash_server(ssl_context):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("hold", ["bogus", None, float("nan"), float("inf"), -5])
+@pytest.mark.parametrize("hold", ["bogus", None, float("nan"), float("inf"), -5, 10**400])
 def test_invalid_mqtt_hold_is_treated_as_zero(ssl_context, hold):
     async def run():
         ports = _free_ports(3)
@@ -271,6 +272,57 @@ def test_invalid_mqtt_hold_is_treated_as_zero(ssl_context, hold):
         assert unhandled == []
 
     asyncio.run(run())
+
+
+def test_stop_cancels_active_mqtt_sink(ssl_context):
+    async def run():
+        ports = _free_ports(3)
+        cfg = _config(const.MQTT_MODE_LOCAL, ports)
+        cfg[const.CONF_MQTT_HOLD] = 60
+        srv = server.GreeLocalServer(cfg, ssl_context)
+        await srv.start()
+        _, writer = await asyncio.open_connection("127.0.0.1", ports[2])
+        try:
+            await asyncio.sleep(0.05)
+            await asyncio.wait_for(srv.stop(), 2)
+            assert srv._tasks == set()
+        finally:
+            writer.close()
+            with suppress(Exception):
+                await asyncio.wait_for(writer.wait_closed(), 2)
+
+    asyncio.run(run())
+
+
+def test_failed_start_releases_bound_ports(ssl_context):
+    async def run():
+        ports = _free_ports(3)
+        cfg = _config(const.MQTT_MODE_LOCAL, ports)
+        del cfg[const.CONF_MQTT_MODE]
+        srv = server.GreeLocalServer(cfg, ssl_context)
+        with pytest.raises(KeyError):
+            await srv.start()
+        for port in ports[:2]:
+            rebound = await asyncio.start_server(lambda r, w: None, "0.0.0.0", port)
+            rebound.close()
+            await rebound.wait_closed()
+
+    asyncio.run(run())
+
+
+def test_survives_corrupt_mqtt_port(ssl_context):
+    srv = server.GreeLocalServer(
+        {
+            const.CONF_MQTT_MODE: const.MQTT_MODE_UNRESOLVABLE,
+            const.CONF_MQTT_PORT: float("inf"),
+        },
+        ssl_context,
+    )
+    reply, _, _ = srv._reply({"t": "dis", "mac": MAC, "needMqtt": 1}, False, False, ("192.168.1.2", 1))
+    assert reply is not None
+    assert reply["mqttInfo"]["port"] == const.DEFAULT_MQTT_PORT
+    assert reply["host"] == ""
+    assert reply["tcpPort"] == const.DEFAULT_TCP_PORT
 
 
 def test_rejected_set_is_bounded(ssl_context):

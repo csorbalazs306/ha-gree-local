@@ -36,6 +36,16 @@ LAN_NETWORKS = tuple(
 
 
 def _schema(defaults: dict[str, Any]) -> vol.Schema:
+    defaults = {
+        CONF_EXTERNAL_IP: "",
+        CONF_DOMAIN_NAME: DEFAULT_DOMAIN_NAME,
+        CONF_TCP_PORT: DEFAULT_TCP_PORT,
+        CONF_TLS_PORT: DEFAULT_TLS_PORT,
+        CONF_MQTT_MODE: DEFAULT_MQTT_MODE,
+        CONF_MQTT_PORT: DEFAULT_MQTT_PORT,
+        CONF_MQTT_HOLD: DEFAULT_MQTT_HOLD,
+        **defaults,
+    }
     return vol.Schema(
         {
             vol.Required(CONF_EXTERNAL_IP, default=defaults[CONF_EXTERNAL_IP]): str,
@@ -55,16 +65,22 @@ def _schema(defaults: dict[str, Any]) -> vol.Schema:
 
 def _validate(data: dict[str, Any]) -> dict[str, str]:
     errors: dict[str, str] = {}
+    raw_ip = data.get(CONF_EXTERNAL_IP)
     try:
-        ip = ipaddress.IPv4Address(data[CONF_EXTERNAL_IP])
+        ip = ipaddress.IPv4Address(raw_ip.strip()) if isinstance(raw_ip, str) else None
     except ValueError:
+        ip = None
+    if ip is None or not any(ip in network for network in LAN_NETWORKS):
         errors[CONF_EXTERNAL_IP] = "invalid_ip"
-    else:
-        if not any(ip in network for network in LAN_NETWORKS):
-            errors[CONF_EXTERNAL_IP] = "invalid_ip"
-    if not data[CONF_DOMAIN_NAME].strip():
+    domain = data.get(CONF_DOMAIN_NAME)
+    if not isinstance(domain, str) or not domain.strip():
         errors[CONF_DOMAIN_NAME] = "invalid_domain"
-    if len({data[CONF_TCP_PORT], data[CONF_TLS_PORT], data[CONF_MQTT_PORT]}) < 3:
+    ports = (data.get(CONF_TCP_PORT), data.get(CONF_TLS_PORT), data.get(CONF_MQTT_PORT))
+    try:
+        duplicate_ports = len(set(ports)) < 3
+    except TypeError:
+        duplicate_ports = True
+    if duplicate_ports:
         errors["base"] = "duplicate_ports"
     return errors
 

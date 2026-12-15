@@ -35,6 +35,9 @@ from .const import (
     CONF_MQTT_PORT,
     CONF_TCP_PORT,
     CONF_TLS_PORT,
+    DEFAULT_MQTT_PORT,
+    DEFAULT_TCP_PORT,
+    DEFAULT_TLS_PORT,
     MQTT_MODE_LOCAL,
     MQTT_MODE_UNRESOLVABLE,
     UNRESOLVABLE_MQTT_HOST,
@@ -74,7 +77,10 @@ def _aes_ecb_decrypt(pack: str) -> str:
 
 
 def _parse_message(message: str) -> dict[str, Any]:
-    request = json.loads(message)
+    try:
+        request = json.loads(message)
+    except RecursionError as err:
+        raise ValueError("message is too deeply nested") from err
     if not isinstance(request, dict):
         raise ValueError("message is not a JSON object")
     return request
@@ -173,7 +179,7 @@ class GreeLocalServer:
                     await asyncio.start_server(self._mqtt_sink, "0.0.0.0", self._cfg[CONF_MQTT_PORT])
                 )
                 self._spawn(self._report_mqtt_hits())
-        except OSError:
+        except (OSError, KeyError, TypeError, ValueError, OverflowError):
             await self.stop()
             raise
         _LOGGER.info(
@@ -272,25 +278,38 @@ class GreeLocalServer:
             mac = req.get("mac", "")
             if not isinstance(mac, str):
                 raise ValueError("invalid mac")
-            port = self._cfg[CONF_TLS_PORT] if tls else self._cfg[CONF_TCP_PORT]
-            ip = self._cfg[CONF_EXTERNAL_IP]
+            port = self._cfg.get(CONF_TLS_PORT if tls else CONF_TCP_PORT)
+            if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+                port = DEFAULT_TLS_PORT if tls else DEFAULT_TCP_PORT
+            ip = self._cfg.get(CONF_EXTERNAL_IP)
+            if not isinstance(ip, str):
+                ip = ""
+            host = self._cfg.get(CONF_DOMAIN_NAME)
+            if not isinstance(host, str):
+                host = ""
             reply: dict[str, Any] = {
                 "t": "svr",
                 "ip": ip,
                 "ip2": ip,
                 "Ip3": ip,
-                "host": self._cfg[CONF_DOMAIN_NAME],
+                "host": host,
                 "udpPort": port,
                 "tcpPort": port,
                 "protocol": "" if tls else "TCP",
                 "datHost": "",
                 "datHostPort": 0,
             }
-            mode = self._cfg[CONF_MQTT_MODE]
+            mode = self._cfg.get(CONF_MQTT_MODE)
             if req.get("needMqtt") and mode in (MQTT_MODE_LOCAL, MQTT_MODE_UNRESOLVABLE):
+                try:
+                    mqtt_port = int(self._cfg.get(CONF_MQTT_PORT, DEFAULT_MQTT_PORT))
+                except (TypeError, ValueError, OverflowError):
+                    mqtt_port = DEFAULT_MQTT_PORT
+                if not 1 <= mqtt_port <= 65535:
+                    mqtt_port = DEFAULT_MQTT_PORT
                 reply["mqttInfo"] = {
                     "host": ip if mode == MQTT_MODE_LOCAL else UNRESOLVABLE_MQTT_HOST,
-                    "port": int(self._cfg[CONF_MQTT_PORT]),
+                    "port": mqtt_port,
                     "username": mac or "gree",
                     "password": "gree-local",
                 }
@@ -327,13 +346,17 @@ class GreeLocalServer:
 
     async def _mqtt_sink(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """Accept MQTT/TLS attempts and drop them (real Gree MQTT uses a pinned certificate)."""
+        task = asyncio.current_task()
+        if task:
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
         if self._reject_non_lan(writer):
             return
         self._mqtt_hits += 1
         try:
             try:
                 hold = float(self._cfg.get(CONF_MQTT_HOLD, 0))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 hold = 0.0
             if not math.isfinite(hold) or hold < 0:
                 hold = 0.0
