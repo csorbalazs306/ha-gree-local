@@ -26,6 +26,7 @@ from .const import (
     DEFAULT_TCP_PORT,
     DEFAULT_TLS_PORT,
     DOMAIN,
+    MQTT_HOLD_MAX,
     MQTT_MODES,
 )
 
@@ -57,7 +58,7 @@ def _schema(defaults: dict[str, Any]) -> vol.Schema:
             ),
             vol.Required(CONF_MQTT_PORT, default=defaults[CONF_MQTT_PORT]): PORT,
             vol.Required(CONF_MQTT_HOLD, default=defaults[CONF_MQTT_HOLD]): vol.All(
-                vol.Coerce(float), vol.Range(min=0, max=300)
+                vol.Coerce(float), vol.Range(min=0, max=MQTT_HOLD_MAX)
             ),
         }
     )

@@ -35,9 +35,11 @@ from .const import (
     CONF_MQTT_PORT,
     CONF_TCP_PORT,
     CONF_TLS_PORT,
+    DEFAULT_DOMAIN_NAME,
     DEFAULT_MQTT_PORT,
     DEFAULT_TCP_PORT,
     DEFAULT_TLS_PORT,
+    MQTT_HOLD_MAX,
     MQTT_MODE_LOCAL,
     MQTT_MODE_UNRESOLVABLE,
     UNRESOLVABLE_MQTT_HOST,
@@ -74,6 +76,12 @@ def _aes_ecb_decrypt(pack: str) -> str:
     dec = Cipher(algorithms.AES(DEFAULT_KEY), modes.ECB()).decryptor()
     text = (dec.update(base64.b64decode(pack)) + dec.finalize()).decode(errors="ignore")
     return text[: text.rindex("}") + 1]
+
+
+def _valid_port(value: Any, default: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
+        return default
+    return value
 
 
 def _parse_message(message: str) -> dict[str, Any]:
@@ -159,38 +167,40 @@ class GreeLocalServer:
 
     async def start(self) -> None:
         """Open the listening sockets; raises OSError if a port is taken."""
+        tcp_port = _valid_port(self._cfg.get(CONF_TCP_PORT), DEFAULT_TCP_PORT)
+        tls_port = _valid_port(self._cfg.get(CONF_TLS_PORT), DEFAULT_TLS_PORT)
+        mqtt_port = _valid_port(self._cfg.get(CONF_MQTT_PORT), DEFAULT_MQTT_PORT)
+        mode = self._cfg.get(CONF_MQTT_MODE)
         try:
             self._servers.append(
                 await asyncio.start_server(
-                    lambda r, w: self._handle(r, w, tls=False), "0.0.0.0", self._cfg[CONF_TCP_PORT]
+                    lambda r, w: self._handle(r, w, tls=False), "0.0.0.0", tcp_port
                 )
             )
             self._servers.append(
                 await asyncio.start_server(
                     lambda r, w: self._handle(r, w, tls=True),
                     "0.0.0.0",
-                    self._cfg[CONF_TLS_PORT],
+                    tls_port,
                     ssl=self._ssl,
                     ssl_handshake_timeout=15,
                 )
             )
-            if self._cfg[CONF_MQTT_MODE] == MQTT_MODE_LOCAL:
-                self._servers.append(
-                    await asyncio.start_server(self._mqtt_sink, "0.0.0.0", self._cfg[CONF_MQTT_PORT])
-                )
+            if mode == MQTT_MODE_LOCAL:
+                self._servers.append(await asyncio.start_server(self._mqtt_sink, "0.0.0.0", mqtt_port))
                 self._spawn(self._report_mqtt_hits())
+            _LOGGER.info(
+                "Gree Local server listening: tcp=%s tls=%s mqtt=%s (mode %s), announcing %s / %s",
+                tcp_port,
+                tls_port,
+                mqtt_port,
+                mode,
+                self._cfg.get(CONF_EXTERNAL_IP),
+                self._cfg.get(CONF_DOMAIN_NAME),
+            )
         except (OSError, KeyError, TypeError, ValueError, OverflowError):
             await self.stop()
             raise
-        _LOGGER.info(
-            "Gree Local server listening: tcp=%s tls=%s mqtt=%s (mode %s), announcing %s / %s",
-            self._cfg[CONF_TCP_PORT],
-            self._cfg[CONF_TLS_PORT],
-            self._cfg[CONF_MQTT_PORT],
-            self._cfg[CONF_MQTT_MODE],
-            self._cfg[CONF_EXTERNAL_IP],
-            self._cfg[CONF_DOMAIN_NAME],
-        )
 
     async def stop(self) -> None:
         tasks = list(self._tasks)
@@ -278,15 +288,16 @@ class GreeLocalServer:
             mac = req.get("mac", "")
             if not isinstance(mac, str):
                 raise ValueError("invalid mac")
-            port = self._cfg.get(CONF_TLS_PORT if tls else CONF_TCP_PORT)
-            if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
-                port = DEFAULT_TLS_PORT if tls else DEFAULT_TCP_PORT
+            port = _valid_port(
+                self._cfg.get(CONF_TLS_PORT if tls else CONF_TCP_PORT),
+                DEFAULT_TLS_PORT if tls else DEFAULT_TCP_PORT,
+            )
             ip = self._cfg.get(CONF_EXTERNAL_IP)
             if not isinstance(ip, str):
                 ip = ""
             host = self._cfg.get(CONF_DOMAIN_NAME)
-            if not isinstance(host, str):
-                host = ""
+            if not isinstance(host, str) or not host:
+                host = DEFAULT_DOMAIN_NAME
             reply: dict[str, Any] = {
                 "t": "svr",
                 "ip": ip,
@@ -305,8 +316,7 @@ class GreeLocalServer:
                     mqtt_port = int(self._cfg.get(CONF_MQTT_PORT, DEFAULT_MQTT_PORT))
                 except (TypeError, ValueError, OverflowError):
                     mqtt_port = DEFAULT_MQTT_PORT
-                if not 1 <= mqtt_port <= 65535:
-                    mqtt_port = DEFAULT_MQTT_PORT
+                mqtt_port = _valid_port(mqtt_port, DEFAULT_MQTT_PORT)
                 reply["mqttInfo"] = {
                     "host": ip if mode == MQTT_MODE_LOCAL else UNRESOLVABLE_MQTT_HOST,
                     "port": mqtt_port,
@@ -358,7 +368,7 @@ class GreeLocalServer:
                 hold = float(self._cfg.get(CONF_MQTT_HOLD, 0))
             except (TypeError, ValueError, OverflowError):
                 hold = 0.0
-            if not math.isfinite(hold) or hold < 0:
+            if not math.isfinite(hold) or hold < 0 or hold > MQTT_HOLD_MAX:
                 hold = 0.0
             if hold > 0:
                 with suppress(Exception):

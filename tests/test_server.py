@@ -248,7 +248,7 @@ def test_malformed_messages_do_not_crash_server(ssl_context):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("hold", ["bogus", None, float("nan"), float("inf"), -5, 10**400])
+@pytest.mark.parametrize("hold", ["bogus", None, float("nan"), float("inf"), -5, 10**400, 301, 1e300])
 def test_invalid_mqtt_hold_is_treated_as_zero(ssl_context, hold):
     async def run():
         ports = _free_ports(3)
@@ -294,20 +294,33 @@ def test_stop_cancels_active_mqtt_sink(ssl_context):
     asyncio.run(run())
 
 
-def test_failed_start_releases_bound_ports(ssl_context):
+def test_missing_optional_config_keys_do_not_leak(ssl_context):
     async def run():
         ports = _free_ports(3)
         cfg = _config(const.MQTT_MODE_LOCAL, ports)
         del cfg[const.CONF_MQTT_MODE]
+        del cfg[const.CONF_EXTERNAL_IP]
+        del cfg[const.CONF_DOMAIN_NAME]
         srv = server.GreeLocalServer(cfg, ssl_context)
-        with pytest.raises(KeyError):
-            await srv.start()
+        await srv.start()
+        try:
+            assert len(srv._servers) == 2
+        finally:
+            await srv.stop()
         for port in ports[:2]:
             rebound = await asyncio.start_server(lambda r, w: None, "0.0.0.0", port)
             rebound.close()
             await rebound.wait_closed()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(0, 5000), (None, 5000), ("", 5000), (True, 5000), (65536, 5000), (5001, 5001)],
+)
+def test_port_sanitization(value, expected):
+    assert server._valid_port(value, 5000) == expected
 
 
 def test_survives_corrupt_mqtt_port(ssl_context):
@@ -321,7 +334,7 @@ def test_survives_corrupt_mqtt_port(ssl_context):
     reply, _, _ = srv._reply({"t": "dis", "mac": MAC, "needMqtt": 1}, False, False, ("192.168.1.2", 1))
     assert reply is not None
     assert reply["mqttInfo"]["port"] == const.DEFAULT_MQTT_PORT
-    assert reply["host"] == ""
+    assert reply["host"] == const.DEFAULT_DOMAIN_NAME
     assert reply["tcpPort"] == const.DEFAULT_TCP_PORT
 
 
