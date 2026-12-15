@@ -30,6 +30,9 @@ from .const import (
 )
 
 PORT = vol.All(vol.Coerce(int), vol.Range(min=1, max=65535))
+LAN_NETWORKS = tuple(
+    ipaddress.IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)
 
 
 def _schema(defaults: dict[str, Any]) -> vol.Schema:
@@ -53,9 +56,14 @@ def _schema(defaults: dict[str, Any]) -> vol.Schema:
 def _validate(data: dict[str, Any]) -> dict[str, str]:
     errors: dict[str, str] = {}
     try:
-        ipaddress.IPv4Address(data[CONF_EXTERNAL_IP])
+        ip = ipaddress.IPv4Address(data[CONF_EXTERNAL_IP])
     except ValueError:
         errors[CONF_EXTERNAL_IP] = "invalid_ip"
+    else:
+        if not any(ip in network for network in LAN_NETWORKS):
+            errors[CONF_EXTERNAL_IP] = "invalid_ip"
+    if not data[CONF_DOMAIN_NAME].strip():
+        errors[CONF_DOMAIN_NAME] = "invalid_domain"
     if len({data[CONF_TCP_PORT], data[CONF_TLS_PORT], data[CONF_MQTT_PORT]}) < 3:
         errors["base"] = "duplicate_ports"
     return errors

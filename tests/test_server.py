@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
+import datetime as dt
 import importlib.util
 import json
 from pathlib import Path
@@ -73,18 +75,22 @@ async def _talk(port: int, tls: bool, messages: list[str]) -> list[dict]:
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
     reader, writer = await asyncio.open_connection("127.0.0.1", port, ssl=ctx)
-    replies = []
-    for message in messages:
-        writer.write(message.encode() + b"\n")
-        await writer.drain()
-        replies.append(_decode(await asyncio.wait_for(reader.readline(), 5)))
-    writer.close()
-    return replies
+    try:
+        replies = []
+        for message in messages:
+            writer.write(message.encode() + b"\n")
+            await writer.drain()
+            replies.append(_decode(await asyncio.wait_for(reader.readline(), 5)))
+        return replies
+    finally:
+        writer.close()
+        with suppress(Exception):
+            await asyncio.wait_for(writer.wait_closed(), 5)
 
 
-@pytest.fixture
-def ssl_context(tmp_path):
-    return server.build_ssl_context(str(tmp_path))
+@pytest.fixture(scope="module")
+def ssl_context(tmp_path_factory):
+    return server.build_ssl_context(str(tmp_path_factory.mktemp("ssl")))
 
 
 def test_aes_roundtrip():
@@ -118,6 +124,10 @@ def test_dis_over_tls(ssl_context, mode, expected_host):
             await srv.stop()
         assert reply["t"] == "svr"
         assert reply["ip"] == "192.168.1.10"
+        assert reply["ip2"] == "192.168.1.10"
+        assert reply["Ip3"] == "192.168.1.10"
+        assert reply["host"] == "eu.dis.gree.com"
+        assert reply["udpPort"] == ports[1]
         assert reply["tcpPort"] == ports[1]
         assert reply["protocol"] == ""
         if expected_host is None:
@@ -125,6 +135,8 @@ def test_dis_over_tls(ssl_context, mode, expected_host):
         else:
             assert reply["mqttInfo"]["host"] == expected_host
             assert reply["mqttInfo"]["port"] == ports[2]
+            assert reply["mqttInfo"]["username"] == MAC
+            assert reply["mqttInfo"]["password"] == "gree-local"
         assert srv.devices[MAC]["need_mqtt"] is True
 
     asyncio.run(run())
@@ -140,8 +152,13 @@ def test_dis_over_tcp_without_mqtt(ssl_context):
         finally:
             await srv.stop()
         assert reply["protocol"] == "TCP"
+        assert reply["ip2"] == "192.168.1.10"
+        assert reply["Ip3"] == "192.168.1.10"
+        assert reply["host"] == "eu.dis.gree.com"
+        assert reply["udpPort"] == ports[0]
         assert reply["tcpPort"] == ports[0]
         assert "mqttInfo" not in reply
+        assert srv.devices[MAC]["need_mqtt"] is False
 
     asyncio.run(run())
 
@@ -165,8 +182,12 @@ def test_login_time_heartbeat_session(ssl_context):
             await srv.stop()
         assert replies[0] == {"t": "loginRes", "r": 200, "cid": "0439e037c0", "uid": 0}
         assert replies[1]["t"] == "tm"
+        dt.datetime.strptime(replies[1]["time"], "%Y-%m-%d %H:%M:%S")
         assert replies[2] == {"t": "hbok"}
-        assert "last_heartbeat" in srv.devices[MAC]
+        session = srv.devices[MAC]
+        assert isinstance(session["last_login"], (int, float))
+        assert isinstance(session["last_heartbeat"], (int, float))
+        assert session["last_login"] <= session["last_heartbeat"]
 
     asyncio.run(run())
 
@@ -179,11 +200,95 @@ def test_port_in_use_raises(ssl_context):
         try:
             with pytest.raises(OSError):
                 await srv.start()
+            rebound = await asyncio.start_server(lambda r, w: None, "0.0.0.0", ports[0])
+            rebound.close()
+            await rebound.wait_closed()
         finally:
             blocker.close()
             await blocker.wait_closed()
 
     asyncio.run(run())
+
+
+def test_malformed_messages_do_not_crash_server(ssl_context):
+    async def run():
+        ports = _free_ports(3)
+        srv = server.GreeLocalServer(_config(const.MQTT_MODE_LOCAL, ports), ssl_context)
+        await srv.start()
+        loop = asyncio.get_running_loop()
+        unhandled: list[dict] = []
+        loop.set_exception_handler(lambda loop, context: unhandled.append(context))
+        try:
+            malformed = [
+                "[]",
+                json.dumps({"t": "pack", "i": 1, "pack": 123}),
+                json.dumps({"t": "devLogin", "mac": None}),
+                json.dumps({"t": "devLogin", "mac": 5}),
+                json.dumps({"t": "dis", "mac": []}),
+                json.dumps({"t": "hb", "cid": []}),
+            ]
+            for payload in malformed:
+                reader, writer = await asyncio.open_connection("127.0.0.1", ports[0])
+                try:
+                    writer.write(payload.encode() + b"\n")
+                    await writer.drain()
+                    assert await asyncio.wait_for(reader.read(), 5) == b""
+                finally:
+                    writer.close()
+                    with suppress(Exception):
+                        await asyncio.wait_for(writer.wait_closed(), 5)
+            (reply,) = await _talk(ports[0], False, [_encrypted({"t": "dis", "mac": MAC})])
+        finally:
+            await srv.stop()
+        assert reply["t"] == "svr"
+        assert srv._tasks == set()
+        assert unhandled == []
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("hold", ["bogus", None, float("nan"), float("inf"), -5])
+def test_invalid_mqtt_hold_is_treated_as_zero(ssl_context, hold):
+    async def run():
+        ports = _free_ports(3)
+        cfg = _config(const.MQTT_MODE_LOCAL, ports)
+        cfg[const.CONF_MQTT_HOLD] = hold
+        srv = server.GreeLocalServer(cfg, ssl_context)
+        await srv.start()
+        loop = asyncio.get_running_loop()
+        unhandled: list[dict] = []
+        loop.set_exception_handler(lambda loop, context: unhandled.append(context))
+        try:
+            reader, writer = await asyncio.open_connection("127.0.0.1", ports[2])
+            try:
+                assert await asyncio.wait_for(reader.read(1), 2) == b""
+            finally:
+                writer.close()
+                with suppress(Exception):
+                    await asyncio.wait_for(writer.wait_closed(), 5)
+        finally:
+            await srv.stop()
+        assert unhandled == []
+
+    asyncio.run(run())
+
+
+def test_rejected_set_is_bounded(ssl_context):
+    srv = server.GreeLocalServer(_config(const.MQTT_MODE_LOCAL, (1, 2, 3)), ssl_context)
+
+    class Writer:
+        def __init__(self, host: str) -> None:
+            self.host = host
+
+        def get_extra_info(self, name: str):
+            return (self.host, 1234) if name == "peername" else None
+
+        def close(self) -> None:
+            pass
+
+    for i in range(2000):
+        srv._reject_non_lan(Writer(f"8.{i >> 16}.{(i >> 8) & 255}.{i & 255}"))
+    assert len(srv._rejected) <= 1024
 
 
 @pytest.mark.parametrize(

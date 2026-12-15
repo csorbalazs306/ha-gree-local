@@ -15,6 +15,7 @@ import datetime as dt
 import ipaddress
 import json
 import logging
+import math
 import os
 import ssl
 import time
@@ -70,6 +71,13 @@ def _aes_ecb_decrypt(pack: str) -> str:
     dec = Cipher(algorithms.AES(DEFAULT_KEY), modes.ECB()).decryptor()
     text = (dec.update(base64.b64decode(pack)) + dec.finalize()).decode(errors="ignore")
     return text[: text.rindex("}") + 1]
+
+
+def _parse_message(message: str) -> dict[str, Any]:
+    request = json.loads(message)
+    if not isinstance(request, dict):
+        raise ValueError("message is not a JSON object")
+    return request
 
 
 def build_ssl_context(storage_dir: str) -> ssl.SSLContext:
@@ -136,6 +144,8 @@ class GreeLocalServer:
         if is_lan_address(host):
             return False
         if host not in self._rejected:
+            if len(self._rejected) >= 1024:
+                self._rejected.clear()
             self._rejected.add(host)
             _LOGGER.warning("Rejected connection from non-local address %s (only LAN clients are served)", host)
         writer.close()
@@ -177,8 +187,11 @@ class GreeLocalServer:
         )
 
     async def stop(self) -> None:
-        for task in list(self._tasks):
+        tasks = list(self._tasks)
+        for task in tasks:
             task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         for server in self._servers:
             server.close()
         for server in self._servers:
@@ -209,13 +222,16 @@ class GreeLocalServer:
                     break
                 message = line.decode(errors="ignore").strip()
                 _LOGGER.debug("Received from %s: %s", peer, message)
-                request = json.loads(message)
+                request = _parse_message(message)
                 encrypted = request.get("t") == "pack"
                 if encrypted:
                     if request.get("i") != 1:
                         _LOGGER.warning("Request from %s uses a device key, cannot decrypt", peer)
                         break
-                    request = json.loads(_aes_ecb_decrypt(request["pack"]))
+                    pack = request.get("pack")
+                    if not isinstance(pack, str):
+                        raise ValueError("invalid pack")
+                    request = _parse_message(_aes_ecb_decrypt(pack))
                     _LOGGER.debug("Decrypted from %s: %s", peer, request)
                 reply, keepalive, encrypted = self._reply(request, tls, encrypted, peer)
                 if reply is None:
@@ -254,6 +270,8 @@ class GreeLocalServer:
         kind = req.get("t")
         if kind == "dis":
             mac = req.get("mac", "")
+            if not isinstance(mac, str):
+                raise ValueError("invalid mac")
             port = self._cfg[CONF_TLS_PORT] if tls else self._cfg[CONF_TCP_PORT]
             ip = self._cfg[CONF_EXTERNAL_IP]
             reply: dict[str, Any] = {
@@ -288,6 +306,8 @@ class GreeLocalServer:
             return reply, False, True
         if kind == "devLogin":
             m = req.get("mac", "")
+            if not isinstance(m, str):
+                raise ValueError("invalid mac")
             cid = m[8:10] + m[14:16] + m[2:4] + m[10:12] + m[4:6] + m[0:2]
             self.devices.setdefault(m, {})["last_login"] = time.time()
             _LOGGER.info("Device %s logged in", m)
@@ -295,7 +315,10 @@ class GreeLocalServer:
         if kind == "tm":
             return {"t": "tm", "time": time.strftime("%Y-%m-%d %H:%M:%S")}, True, encrypted
         if kind == "hb":
-            self.devices.setdefault(req.get("cid", ""), {})["last_heartbeat"] = time.time()
+            cid = req.get("cid", "")
+            if not isinstance(cid, str):
+                raise ValueError("invalid cid")
+            self.devices.setdefault(cid, {})["last_heartbeat"] = time.time()
             return {"t": "hbok"}, True, encrypted
         _LOGGER.warning("Unknown request type %r from %s: %s", kind, peer, req)
         return None, False, encrypted
@@ -308,7 +331,12 @@ class GreeLocalServer:
             return
         self._mqtt_hits += 1
         try:
-            hold = float(self._cfg.get(CONF_MQTT_HOLD, 0))
+            try:
+                hold = float(self._cfg.get(CONF_MQTT_HOLD, 0))
+            except (TypeError, ValueError):
+                hold = 0.0
+            if not math.isfinite(hold) or hold < 0:
+                hold = 0.0
             if hold > 0:
                 with suppress(Exception):
                     await asyncio.wait_for(reader.read(-1), hold)

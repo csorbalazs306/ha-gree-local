@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Gree Local",
-        "description": "Keeps your Gree air conditioners off the internet: Home Assistant answers their cloud handshake, so they work only on your local network. Afterwards point *.gree.com to this Home Assistant (AdGuard rule: ||gree.com^$dnsrewrite=HOME_ASSISTANT_IP), block the units' internet access in your router, and restart them.",
+        "description": "Keeps your Gree air conditioners off the internet: Home Assistant answers their cloud handshake, so they work only on your local network. Afterwards point `*.gree.com` to this Home Assistant (AdGuard rule: ||gree.com^$dnsrewrite=HOME_ASSISTANT_IP), block the units' internet access in your router, and restart them.",
         "data": {
           "external_ip": "Home Assistant IP the ACs connect to",
           "domain_name": "Server host name announced to the ACs",
@@ -15,13 +15,14 @@
         },
         "data_description": {
           "external_ip": "Detected automatically; change it if Home Assistant has another LAN address.",
-          "domain_name": "Any *.gree.com name works when *.gree.com is rewritten to this IP.",
+          "domain_name": "Any `*.gree.com` name works when `*.gree.com` is rewritten to this IP.",
           "mqtt_hold_seconds": "0 closes MQTT attempts immediately (recommended). A higher value slows down the reconnect loop, but some modules (e.g. GRJWB04-J) stop answering locally while they wait."
         }
       }
     },
     "error": {
       "invalid_ip": "Enter a valid IPv4 address.",
+      "invalid_domain": "Host name cannot be empty.",
       "duplicate_ports": "The three ports must be different."
     },
     "abort": {
@@ -41,11 +42,17 @@
           "mqtt_mode": "Answer for MQTT firmware (needMqtt)",
           "mqtt_port": "MQTT port announced to the ACs",
           "mqtt_hold_seconds": "Keep MQTT attempts open for (seconds)"
+        },
+        "data_description": {
+          "external_ip": "Detected automatically; change it if Home Assistant has another LAN address.",
+          "domain_name": "Any `*.gree.com` name works when `*.gree.com` is rewritten to this IP.",
+          "mqtt_hold_seconds": "0 closes MQTT attempts immediately (recommended). A higher value slows down the reconnect loop, but some modules (e.g. GRJWB04-J) stop answering locally while they wait."
         }
       }
     },
     "error": {
       "invalid_ip": "Enter a valid IPv4 address.",
+      "invalid_domain": "Host name cannot be empty.",
       "duplicate_ports": "The three ports must be different."
     }
   },

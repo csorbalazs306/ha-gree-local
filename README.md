@@ -13,7 +13,7 @@ Home Assistant.
   your units can be switched remotely. A breached cloud, a leaked Gree+ account or a bug in the vendor's
   software reaches straight into your home.
 - **This risk is not theoretical.** The GREE+ app itself had a published vulnerability
-  ([CVE-2018-20582](https://cve-dev.imfht.com/detail/CVE-2018-20582), CSRF, CVSS 8.8). Other air
+  ([CVE-2018-20582](https://nvd.nist.gov/vuln/detail/CVE-2018-20582), CSRF, CVSS 8.8). Other air
   conditioner brands have shipped hard-coded credentials in their Wi-Fi adapters
   ([CVE-2026-5667](https://nvd.nist.gov/vuln/detail/CVE-2026-5667), Mitsubishi Electric).
 - **Simply blocking the internet does not work.** Newer Gree modules keep dropping off the Wi-Fi
@@ -53,7 +53,8 @@ About 10 minutes, no programming needed.
 
 2. **Add the integration.**
    Settings → Devices & services → *Add integration* → **Gree Local** → *Submit*.
-   The defaults are fine. Note the IP address it shows: that is your Home Assistant.
+   The defaults are fine, except that if the IP field is empty (automatic detection failed) you
+   must enter your Home Assistant's LAN IP address. Note the IP address it shows: that is your Home Assistant.
 
 3. **Send Gree's servers to Home Assistant.**
    AdGuard Home → *Filters* → *Custom filtering rules* → add this line, with your Home Assistant IP
@@ -98,7 +99,9 @@ what Gree Local tells them instead:
   them leave your network.
 - `unresolvable_host`: MQTT points at a name that does not exist. The unit floods your DNS server
   with lookups instead.
-- `none`: no MQTT info. Only for old firmware that does not ask for MQTT.
+- `none`: no MQTT info is sent. Old firmware ignores the MQTT mode, but newer MQTT firmware that
+  asks for MQTT gets no server and may drop off Wi-Fi or stop responding locally, so avoid it for
+  those units.
 
 ## Tested
 

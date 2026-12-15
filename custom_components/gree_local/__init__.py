@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import logging
+import ssl
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -11,14 +11,15 @@ from homeassistant.exceptions import ConfigEntryNotReady
 from .const import DOMAIN
 from .server import GreeLocalServer, build_ssl_context
 
-_LOGGER = logging.getLogger(__name__)
-
 type GreeLocalConfigEntry = ConfigEntry[GreeLocalServer]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: GreeLocalConfigEntry) -> bool:
     config = {**entry.data, **entry.options}
-    ssl_context = await hass.async_add_executor_job(build_ssl_context, hass.config.path(DOMAIN))
+    try:
+        ssl_context = await hass.async_add_executor_job(build_ssl_context, hass.config.path(DOMAIN))
+    except (OSError, ssl.SSLError) as err:
+        raise ConfigEntryNotReady(f"Cannot load TLS certificate: {err}") from err
     server = GreeLocalServer(config, ssl_context)
     try:
         await server.start()
